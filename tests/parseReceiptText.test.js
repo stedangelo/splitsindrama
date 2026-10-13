@@ -46,3 +46,38 @@ test("does not treat totals or a standalone tip as products", () => {
   assert.deepEqual(parsed.items, [{ name: "Papas fritas", qty: 1, price: 3500 }]);
   assert.equal(parsed.tip, 10);
 });
+
+test("parses a pasted receipt with product and price columns and wrapped names", () => {
+  const parsed = parsePastedReceipt(`Producto
+1
+Sour Trad happy
+hour
+coca zero
+Sake Tempura
+Costo Modificacion
+Risotto con Res
+Pesto
+Total
+4.730
+2.800
+7.900
+1.000ł
+14.900
+Total General Mesa
+31.330
+Consumo Cliente
+31.330
+Propina Sugerida
+3.133
+Total c/propina
+34.463`);
+
+  assert.deepEqual(parsed.items, [
+    { name: "Sour Trad happy hour", qty: 1, price: 4730 },
+    { name: "coca zero", qty: 1, price: 2800 },
+    { name: "Sake Tempura", qty: 1, price: 7900 },
+    { name: "Costo Modificacion", qty: 1, price: 1000 },
+    { name: "Risotto con Res Pesto", qty: 1, price: 14900 },
+  ]);
+  assert.equal(parsed.tip, 10);
+});
