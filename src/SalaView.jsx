@@ -94,12 +94,19 @@ export default function SalaView({ sessionId }) {
     </div>
   );
 
-  const { items, members, tip, disc } = session;
+  const { items, members, tip, disc, disc_mode: discMode } = session;
   const subtotal = items.reduce((s, i) => s + i.price, 0);
   const discAmt = subtotal * (disc || 0) / 100;
-  const tipAmt = (subtotal - discAmt) * (tip || 0) / 100;
+  const tipBase = discMode === "con" ? subtotal - discAmt : subtotal;
+  const tipAmt = tipBase * (tip || 0) / 100;
   const grand = subtotal - discAmt + tipAmt;
   const factor = subtotal > 0 ? grand / subtotal : 1;
+  const memberIds = new Set(members.map(m => m.id));
+  const unassignedItems = items.filter(it => ![...(marks[it.id] || [])].some(id => memberIds.has(id)));
+  const unassignedAmount = unassignedItems.reduce((sum, it) => sum + it.price * factor, 0);
+  const assignedAmount = Math.max(0, grand - unassignedAmount);
+  const assignedPct = grand > 0 ? Math.min(100, Math.round(assignedAmount / grand * 100)) : 0;
+  const allItemsAssigned = items.length > 0 && unassignedItems.length === 0;
 
   const getPerPerson = () => {
     const per = {};
@@ -107,8 +114,10 @@ export default function SalaView({ sessionId }) {
     items.forEach(it => {
       const set = marks[it.id];
       if (!set || set.size === 0) return;
-      const share = it.price / set.size;
-      set.forEach(pid => { if (per[pid] !== undefined) per[pid].base += share; });
+      const assignedMembers = [...set].filter(pid => per[pid] !== undefined);
+      if (!assignedMembers.length) return;
+      const share = it.price / assignedMembers.length;
+      assignedMembers.forEach(pid => { per[pid].base += share; });
     });
     members.forEach(m => { per[m.id].final = per[m.id].base * factor; });
     return per;
@@ -117,6 +126,7 @@ export default function SalaView({ sessionId }) {
 
   const myIdx = myMemberId ? members.findIndex(m => m.id === myMemberId) : -1;
   const myMember = myIdx >= 0 ? members[myIdx] : null;
+  const genericNamesOnly = members.length > 0 && members.every(m => /^persona\s+\d+$/i.test(m.name?.trim() || ""));
 
   return (
     <div style={{ minHeight: "100svh", background: T.bg, fontFamily: "Geist, sans-serif", color: T.text }}>
@@ -131,8 +141,16 @@ export default function SalaView({ sessionId }) {
 
       <div style={{ maxWidth: 520, margin: "0 auto", padding: "24px 16px 48px" }}>
 
+        <div role="note" style={{ display: "flex", alignItems: "flex-start", gap: 11, padding: "13px 14px", marginBottom: 22, borderRadius: T.radius, border: "1px solid rgba(245,158,11,.38)", background: "rgba(245,158,11,.09)" }}>
+          <span aria-hidden="true" style={{ fontSize: 18, lineHeight: 1, flexShrink: 0 }}>💡</span>
+          <div style={{ fontSize: 13, lineHeight: 1.5, color: T.text }}>
+            <strong style={{ color: "#fbbf24" }}>¿Compartieron algún plato?</strong>{" "}
+            Marca ese ítem para todas las personas que lo compartieron. Su costo se dividirá entre ellas.
+          </div>
+        </div>
+
         {/* Elegir mi nombre */}
-        {!myMemberId ? (
+        {!myMemberId && !genericNamesOnly ? (
           <div>
             <h2 style={{ fontSize: 22, fontWeight: 700, letterSpacing: "-.03em", marginBottom: 6 }}>¿Quién eres tú?</h2>
             <p style={{ color: T.textDim, fontSize: 14, marginBottom: 20 }}>Elige tu nombre para marcar lo que consumiste.</p>
@@ -153,17 +171,23 @@ export default function SalaView({ sessionId }) {
           </div>
         ) : (
           <div>
-            {/* Mi nombre seleccionado */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                <span style={{ width: 36, height: 36, borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 13, fontWeight: 700, color: "#fff", background: pcolor(myIdx) }}>{initials(myMember.name)}</span>
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 16 }}>{myMember.name}</div>
-                  <div style={{ fontSize: 12, color: T.accentHi }}>{fmtCLP(per[myMemberId]?.final || 0)} te toca</div>
+            {myMember ? (
+              /* Mi nombre seleccionado */
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 20 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span style={{ width: 36, height: 36, borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 13, fontWeight: 700, color: "#fff", background: pcolor(myIdx) }}>{initials(myMember.name)}</span>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 16 }}>{myMember.name}</div>
+                    <div style={{ fontSize: 12, color: T.accentHi }}>{fmtCLP(per[myMemberId]?.final || 0)} te toca</div>
+                  </div>
                 </div>
+                <button onClick={() => setMyMemberId(null)} style={{ fontSize: 12, color: T.textDim, background: "none", border: "none", cursor: "pointer", padding: "4px 8px" }}>Cambiar</button>
               </div>
-              <button onClick={() => setMyMemberId(null)} style={{ fontSize: 12, color: T.textDim, background: "none", border: "none", cursor: "pointer", padding: "4px 8px" }}>Cambiar</button>
-            </div>
+            ) : genericNamesOnly && (
+              <p style={{ margin: "0 0 18px", color: T.textDim, fontSize: 13, lineHeight: 1.5 }}>
+                Marca cada ítem en las columnas de las personas que lo consumieron. Puedes marcar a más de una si lo compartieron.
+              </p>
+            )}
 
             {/* Tabla completa */}
             <div style={{ overflowX: "auto", border: `1px solid ${T.border}`, borderRadius: T.radius, background: T.surface, marginBottom: 24 }}>
@@ -210,9 +234,19 @@ export default function SalaView({ sessionId }) {
                       })}
                     </tr>
                   ))}
-                  {/* Fila de totales */}
+                  {/* Totales iguales al paso 3 */}
                   <tr>
-                    <td style={{ padding: "12px 16px", fontWeight: 600, fontSize: 13, color: T.textDim, position: "sticky", left: 0, background: T.surface2, zIndex: 1, boxShadow: "2px 0 6px -2px rgba(0,0,0,.45)" }}>Total c/propina</td>
+                    <td style={{ padding: "12px 16px", fontWeight: 500, fontSize: 12.5, color: T.textDim, position: "sticky", left: 0, background: T.surface2, zIndex: 1, boxShadow: "2px 0 6px -2px rgba(0,0,0,.45)" }}>Sin propina</td>
+                    {members.map(m => (
+                      <td key={m.id} style={{ padding: "12px 10px", textAlign: "center", background: T.surface2 }}>
+                        <span style={{ fontFamily: "monospace", fontSize: 12, color: T.textDim }}>{fmtCLP(per[m.id]?.base || 0)}</span>
+                      </td>
+                    ))}
+                  </tr>
+                  <tr>
+                    <td style={{ padding: "12px 16px", fontWeight: 700, fontSize: 13, color: T.text, position: "sticky", left: 0, background: T.surface2, zIndex: 1, boxShadow: "2px 0 6px -2px rgba(0,0,0,.45)" }}>
+                      Con propina{tip > 0 ? ` (${tip}%)` : ""}{disc > 0 ? ` · desc. ${disc}%` : ""}
+                    </td>
                     {members.map((m, i) => (
                       <td key={m.id} style={{ padding: "12px 10px", textAlign: "center", background: m.id === myMemberId ? "rgba(37,99,255,.08)" : T.surface2 }}>
                         <span style={{ fontFamily: "monospace", fontSize: 13, fontWeight: 700, color: m.id === myMemberId ? T.accentHi : per[m.id]?.final > 0 ? T.text : T.textFaint }}>
@@ -223,6 +257,23 @@ export default function SalaView({ sessionId }) {
                   </tr>
                 </tbody>
               </table>
+            </div>
+
+            <div role="status" style={{ margin: "-4px 0 20px", padding: "14px 16px", borderRadius: T.radius, border: `1px solid ${allItemsAssigned ? "rgba(34,197,94,.35)" : "rgba(245,158,11,.4)"}`, background: allItemsAssigned ? "rgba(34,197,94,.08)" : "rgba(245,158,11,.08)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", marginBottom: 8 }}>
+                <strong style={{ fontSize: 13.5, color: allItemsAssigned ? "#4ade80" : "#fbbf24" }}>
+                  {allItemsAssigned ? "✓ Todo marcado o dividido" : "No transfieran todavía"}
+                </strong>
+                <span style={{ fontSize: 12, color: T.textDim, whiteSpace: "nowrap" }}>{fmtCLP(assignedAmount)} de {fmtCLP(grand)}</span>
+              </div>
+              <div style={{ height: 7, borderRadius: 99, background: T.surface2, overflow: "hidden", marginBottom: 9 }}>
+                <div style={{ height: "100%", width: `${allItemsAssigned ? 100 : assignedPct}%`, borderRadius: 99, background: allItemsAssigned ? "#22c55e" : "#f59e0b", transition: "width .25s ease" }} />
+              </div>
+              <div style={{ fontSize: 12.5, lineHeight: 1.45, color: T.textDim }}>
+                {allItemsAssigned
+                  ? "Revisen que los platos compartidos estén marcados para todas las personas antes de transferir."
+                  : `Faltan ${unassignedItems.length} ítem${unassignedItems.length === 1 ? "" : "s"} por asignar · ${fmtCLP(unassignedAmount)} sin repartir. No transfieran hasta marcar cada ítem.`}
+              </div>
             </div>
 
             {/* Resumen todos */}
