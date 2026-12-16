@@ -1,12 +1,13 @@
-const MODELS = [
-  // Add currently available free vision providers ahead of the unstable routes.
-  "dots-studio/dots-3-note-preview:free",
-  "thinkingmachines/inkling-small:free",
-  "qwen/qwen3.8-27b:free",
-  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-  "google/gemma-4-31b-it:free",
-  "google/gemma-4-26b-a4b-it:free",
+// OpenRouter's free router chooses a live free model based on the request's
+// capabilities (including image input and structured output). Keep direct
+// vision models as fallbacks in case the router itself is unavailable.
+export const MODELS = [
+  "openrouter/free",
+  "nvidia/nemotron-3.5-super-vl:free",
+  "meta/muse-ember-1.1:free",
 ];
+
+const MODEL_TIMEOUT_MS = 8_000;
 
 const PROMPT = `Lee la imagen de esta boleta o pre-cuenta de restaurante/bar chileno. Responde solo con JSON válido, sin texto ni markdown, con esta estructura exacta:
 {"items":[{"name":"nombre del producto","qty":1,"price":5990}],"propina":10,"descuento":0,"descMode":"total"}
@@ -60,10 +61,11 @@ async function callModel(apiKey, model, base64, mimeType) {
       "Content-Type": "application/json",
       "HTTP-Referer": "https://splitsindrama.vercel.app",
     },
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
     body: JSON.stringify({
       model,
       max_tokens: 1200,
+      response_format: { type: "json_object" },
       messages: [{ role: "user", content: [
         { type: "text", text: PROMPT },
         { type: "image_url", image_url: { url: `data:${mimeType};base64,${base64}` } },
@@ -75,7 +77,7 @@ async function callModel(apiKey, model, base64, mimeType) {
   if (!response.ok) throw new Error(data.error?.message || `Error HTTP ${response.status}`);
   const text = data.choices?.[0]?.message?.content;
   if (typeof text !== "string" || !text.trim()) throw new Error("El modelo devolvió una respuesta vacía.");
-  return text;
+  return { text, model: data.model || model };
 }
 
 export default async function handler(req, res) {
@@ -90,9 +92,10 @@ export default async function handler(req, res) {
   for (const model of MODELS) {
     try {
       console.log(`Intentando modelo de visión: ${model}`);
-      const result = parseModelResponse(await callModel(apiKey, model, base64, mimeType));
-      console.log(`Modelo ${model} reconoció ${result.items.length} productos.`);
-      return res.status(200).json({ content: [{ text: JSON.stringify(result) }], model });
+      const response = await callModel(apiKey, model, base64, mimeType);
+      const result = parseModelResponse(response.text);
+      console.log(`Modelo ${response.model} reconoció ${result.items.length} productos.`);
+      return res.status(200).json({ content: [{ text: JSON.stringify(result) }], model: response.model });
     } catch (error) {
       const message = error?.name === "TimeoutError" || error?.name === "AbortError"
         ? "Tiempo agotado"

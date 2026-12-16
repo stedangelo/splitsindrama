@@ -1,6 +1,46 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseModelResponse } from "../api/analyze.js";
+import handler, { MODELS, parseModelResponse } from "../api/analyze.js";
+
+test("starts with OpenRouter's dynamic free router and keeps vision fallbacks", () => {
+  assert.equal(MODELS[0], "openrouter/free");
+  assert.ok(MODELS.slice(1).every(model => model.endsWith(":free")));
+});
+
+test("falls back to a direct vision model when the free router has no endpoint", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalKey = process.env.OPENROUTER_API_KEY;
+  const attempted = [];
+  process.env.OPENROUTER_API_KEY = "test-key";
+  globalThis.fetch = async (_url, options) => {
+    const { model } = JSON.parse(options.body);
+    attempted.push(model);
+    if (model === "openrouter/free") {
+      return new Response(JSON.stringify({ error: { message: "No endpoints found" } }), { status: 503 });
+    }
+    return new Response(JSON.stringify({
+      model,
+      choices: [{ message: { content: '{"items":[{"name":"Café","price":2500}]}' } }],
+    }), { status: 200 });
+  };
+
+  try {
+    const response = {
+      statusCode: 0,
+      status(code) { this.statusCode = code; return this; },
+      json(body) { this.body = body; return this; },
+    };
+    await handler({ method: "POST", body: { base64: "abc", mimeType: "image/jpeg" } }, response);
+    assert.deepEqual(attempted, MODELS.slice(0, 2));
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body.model, MODELS[1]);
+    assert.equal(JSON.parse(response.body.content[0].text).items[0].name, "Café");
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = originalKey;
+  }
+});
 
 test("parses JSON returned inside a markdown fence and normalizes receipt items", () => {
   const result = parseModelResponse('```json\n{"items":[{"name":"Empanada","qty":2,"price":"5990"}],"propina":10}\n```');
