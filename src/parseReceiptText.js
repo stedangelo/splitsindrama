@@ -105,13 +105,52 @@ function parseColumnarReceipt(lines) {
   return items.length === prices.length ? items : null;
 }
 
+// Phone OCR/clipboard text can contain the whole name column, then the
+// summary labels, then the price column, with no "Producto" heading.
+function parseHeaderlessColumns(lines) {
+  if (lines.some(line => /^productos?\s*$/i.test(line))) return null;
+
+  const firstPrice = lines.findIndex(line => STANDALONE_AMOUNT.test(line) && (parseAmount(line) ?? 0) >= 100);
+  if (firstPrice < 2) return null;
+  const prefix = lines.slice(0, firstPrice);
+  const names = prefix.filter(line => !SKIP_LINE.test(line) && !/^(?:cantidad|precio(?:\s+unitario)?|descripci[oó]n)\s*$/i.test(line));
+  // An ordinary line-by-line receipt belongs to the existing parser instead.
+  if (names.length < 2 || names.some(line => STANDALONE_AMOUNT.test(line) || parseAmount(line) !== null)) return null;
+
+  const prices = [];
+  let end = firstPrice;
+  for (; end < lines.length; end++) {
+    if (!STANDALONE_AMOUNT.test(lines[end])) break;
+    const amount = parseAmount(lines[end]);
+    if (amount === null) break;
+    prices.push(amount);
+  }
+  if (prices.length < 2) return null;
+  // If normal item text follows the amount block, this is not a columnar receipt.
+  if (lines.slice(end).some(line => !SKIP_LINE.test(line) && !STANDALONE_AMOUNT.test(line))) return null;
+
+  // Never zip unequal columns by guessing which product/price is missing.
+  // Any trailing amount(s) must be an identifiable summary, not another item.
+  if (prices.length < names.length) return [];
+  const items = names.map((rawName, i) => ({ ...parseItemName(rawName), price: prices[i] }));
+  if (items.some(item => item.name.length < 2)) return [];
+  const subtotal = items.reduce((sum, item) => sum + item.price, 0);
+  const tip = parseTip(prefix, items);
+  const tipAmount = Math.round(subtotal * (tip ?? 0) / 100);
+  const summaryAmounts = new Set([subtotal, tipAmount, subtotal + tipAmount]);
+  const trailing = prices.slice(names.length);
+  if (trailing.some(amount => !summaryAmounts.has(amount))) return [];
+  return items;
+}
+
 function parseTip(lines, items) {
   let tip = null;
   let tipAmount = null;
   let waitingForTipAmount = false;
 
   for (const line of lines) {
-    const tipMatch = line.match(/propina(?:\s+sugerida)?\s*[:\-]?\s*(\d{1,2})\s*%/i);
+    const tipMatch = line.match(/propina(?:\s+sugerida)?\s*[:\-]?\s*(\d{1,3})\s*%/i)
+      || line.match(/^propina(?:\s+sugerida)?\s*[:\-]?\s*(\d{1,2})\s*$/i);
     if (tipMatch) {
       tip = Math.min(100, Number(tipMatch[1]));
       continue;
@@ -137,6 +176,8 @@ export function parsePastedReceipt(text) {
   const lines = String(text || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
   const columnarItems = parseColumnarReceipt(lines);
   if (columnarItems) return { items: columnarItems, tip: parseTip(lines, columnarItems) };
+  const headerlessItems = parseHeaderlessColumns(lines);
+  if (headerlessItems !== null) return { items: headerlessItems, tip: parseTip(lines, headerlessItems) };
 
   const items = [];
   let pendingName = "";
