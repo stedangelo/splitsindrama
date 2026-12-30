@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 import { supabase } from "./supabase";
-import heic2any from "heic2any";
 import { parsePastedReceipt } from "./parseReceiptText";
+import { prepareReceiptImage } from "./receiptImage";
 
 // Parsea el texto OCR de una boleta chilena
 function parseBoleta(text) {
@@ -227,7 +227,7 @@ export default function SplitSinDrama({ user }) {
   const usePastedReceipt = () => {
     const parsed = parsePastedReceipt(pastedReceipt);
     if (!parsed.items.length) {
-      setPasteError("No encontramos productos con sus precios. Pega el nombre y el precio, cada uno en una línea o juntos en la misma línea.");
+      setPasteError("No encontramos productos con sus precios. Revisa que cada producto tenga su precio. Puedes pegar las dos columnas por separado.");
       return;
     }
     const nextItems = parsed.items.map(item => ({ ...item, id: Date.now() + Math.random() }));
@@ -355,7 +355,6 @@ export default function SplitSinDrama({ user }) {
 
       const data = await res.json();
       const text = (data.content || []).map(b => b.text || "").join("").trim();
-      console.log("Respuesta IA:", text.slice(0, 400));
       const clean = text.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/\s*```$/i, "").trim();
 
       let parsed;
@@ -370,8 +369,6 @@ export default function SplitSinDrama({ user }) {
       }
 
       if (parsed.items?.length > 0) {
-        await supabase.from("scans").insert({ user_id: user.id });
-        setScanCount(c => c + 1);
         setItems(parsed.items.map(it => ({ id: Date.now() + Math.random(), name: it.name, qty: it.qty || 1, price: Number(it.price) || 0 })));
         if (typeof parsed.propina === "number") setTip(parsed.propina);
         if (typeof parsed.descuento === "number") setDisc(parsed.descuento);
@@ -379,6 +376,12 @@ export default function SplitSinDrama({ user }) {
         if (parsed.propina > 0 || parsed.descuento > 0) setAiDetected({ propina: parsed.propina, descuento: parsed.descuento });
         setScanDone(true);
         showToast(`Boleta lista · ${parsed.items.length} ítems detectados`);
+        // Recording a scan is bookkeeping. A slow/failed database must never
+        // hide the successfully recognized receipt from the user.
+        supabase.from("scans").insert({ user_id: user.id }).then(({ error }) => {
+          if (!error) setScanCount(c => c + 1);
+          else console.warn("No se pudo registrar el escaneo", error.message);
+        });
       } else {
         const message = "No se reconocieron productos con precio. Prueba reintentando o subiendo una foto más nítida.";
         setScanError(true);
@@ -398,46 +401,20 @@ export default function SplitSinDrama({ user }) {
 
   const processFile = useCallback(async (file) => {
     if (!file) return;
-    const ext = file.name?.split(".").pop()?.toLowerCase() || "";
-    const isHeic = file.type === "image/heic" || file.type === "image/heif" || ext === "heic" || ext === "heif";
-    const isImage = file.type.startsWith("image/") || ["heic", "heif", "jpg", "jpeg", "png", "webp"].includes(ext);
-    if (!isImage) return;
-    setItems([]); setScanDone(false); setAiLoading(true);
+    setItems([]); setScanDone(false); setAiLoading(true); setScanError(false); setScanErrorMessage("");
+    setShowScanErrorDetails(false); setImgPreview(null); lastScanRef.current = null;
     setManualReceiptMode(false); setShowPastedEditor(false); setPastedReceipt("");
 
     try {
-      let blob = file;
-      if (isHeic) {
-        blob = await heic2any({ blob: file, toType: "image/jpeg", quality: 0.92 });
-        if (Array.isArray(blob)) blob = blob[0];
-      }
-
-      let bitmap;
-      try {
-        bitmap = await createImageBitmap(blob, { imageOrientation: "from-image" });
-      } catch {
-        // Safari/iOS fallback sin imageOrientation
-        bitmap = await createImageBitmap(blob);
-      }
-
-      const MAX = 1200;
-      let w = bitmap.width, h = bitmap.height;
-      if (w > MAX || h > MAX) {
-        if (w > h) { h = Math.round(h * MAX / w); w = MAX; }
-        else { w = Math.round(w * MAX / h); h = MAX; }
-      }
-      const canvas = document.createElement("canvas");
-      canvas.width = w; canvas.height = h;
-      const ctx = canvas.getContext("2d");
-      ctx.filter = "grayscale(1) contrast(1.5) brightness(1.05)";
-      ctx.drawImage(bitmap, 0, 0, w, h);
-      bitmap.close();
-      const jpeg = canvas.toDataURL("image/jpeg", 0.82);
-      setImgPreview(canvas.toDataURL("image/jpeg", 0.6));
-      analyzeImage(jpeg.split(",")[1], "image/jpeg");
+      const image = await prepareReceiptImage(file);
+      setImgPreview(image.preview);
+      await analyzeImage(image.base64, image.mimeType);
     } catch (err) {
       console.error("Error procesando imagen:", err);
-      showToast(`Error: ${err.message || "No se pudo leer la imagen"}`);
+      const msg = err.message || "No se pudo leer la imagen";
+      setScanError(true);
+      setScanErrorMessage(msg);
+      showToast(msg);
       setAiLoading(false);
     }
   }, [analyzeImage]);
@@ -604,7 +581,7 @@ export default function SplitSinDrama({ user }) {
         <p style={{ color: T.textDim, fontSize: 15, maxWidth: "54ch" }}>Saca una foto para que la IA detecte los productos</p>
       </div>
 
-      {!imgPreview && items.length === 0 ? (
+      {!imgPreview && items.length === 0 && !aiLoading && !scanError ? (
         <div
           onClick={() => !limitReached && fileRef.current.click()}
           onDragOver={e => { if (!limitReached) { e.preventDefault(); setDragOver(true); } }}
@@ -682,9 +659,9 @@ export default function SplitSinDrama({ user }) {
                     )}
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    <button onClick={() => lastScanRef.current && analyzeImage(lastScanRef.current.base64, lastScanRef.current.mimeType)} style={{ fontSize: 13, fontWeight: 600, color: "#fff", padding: "9px 14px", borderRadius: 9, border: "none", background: T.accent, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>
+                    {lastScanRef.current && <button onClick={() => analyzeImage(lastScanRef.current.base64, lastScanRef.current.mimeType)} style={{ fontSize: 13, fontWeight: 600, color: "#fff", padding: "9px 14px", borderRadius: 9, border: "none", background: T.accent, cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>
                       Reintentar
-                    </button>
+                    </button>}
                     <button onClick={() => { setImgPreview(null); setItems([]); setScanDone(false); setScanError(false); setAiDetected(null); fileRef.current.value = ""; }} style={{ fontSize: 12, color: T.textDim, padding: "6px 10px", borderRadius: 9, border: `1px solid ${T.border}`, background: "none", cursor: "pointer", fontFamily: "inherit", whiteSpace: "nowrap" }}>
                       Cambiar foto
                     </button>
@@ -713,7 +690,7 @@ export default function SplitSinDrama({ user }) {
 
               {((scanError && items.length === 0) || (manualReceiptMode && showPastedEditor)) && <div style={{ margin: "-2px 0 18px", background: T.surface, border: `1px solid ${T.border}`, borderRadius: T.radius, padding: "16px 18px" }}>
                 <div style={{ fontSize: 14, fontWeight: 700, color: T.text, marginBottom: 5 }}>{manualReceiptMode ? "Corrige el texto pegado" : "¿No se leyó la boleta? Pega aquí su texto"}</div>
-                <p style={{ color: T.textDim, fontSize: 12.5, lineHeight: 1.5, marginBottom: 10 }}>{manualReceiptMode ? "Edita el texto y vuelve a generar la lista." : "Pega los productos y precios de la boleta."}</p>
+                <p style={{ color: T.textDim, fontSize: 12.5, lineHeight: 1.5, marginBottom: 10 }}>{manualReceiptMode ? "Edita el texto y vuelve a generar la lista." : "Pega los productos y precios de la boleta, incluso en columnas separadas."}</p>
                 <textarea
                   value={pastedReceipt}
                   onChange={e => { setPastedReceipt(e.target.value); if (pasteError) setPasteError(""); }}

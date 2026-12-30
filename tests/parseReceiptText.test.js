@@ -81,3 +81,47 @@ Total c/propina
   ]);
   assert.equal(parsed.tip, 10);
 });
+
+test("matches headerless product and price columns, skipping summary labels and subtotal", () => {
+  const parsed = parsePastedReceipt(`Hamburguesa de la casa
+Jugo Tropical
+Frappé Frutos rojos
+Bebida Personal 350cc
+Tartar de atún
+Sándwich italiano
+Subtotal
+PROPINA SUGERIDA 10
+Subtotal
+Total
+12.900
+6.900
+5.900
+5.000
+14.900
+10.900
+56.500`);
+  assert.deepEqual(parsed.items.map(({ name, price }) => [name, price]), [
+    ["Hamburguesa de la casa", 12900], ["Jugo Tropical", 6900],
+    ["Frappé Frutos rojos", 5900], ["Bebida Personal 350cc", 5000],
+    ["Tartar de atún", 14900], ["Sándwich italiano", 10900],
+  ]);
+  assert.equal(parsed.items.reduce((sum, i) => sum + i.price, 0), 56500);
+  assert.equal(parsed.tip, 10);
+});
+
+test("parses headerless columns without summary labels and with a quantity", () => {
+  assert.deepEqual(parsePastedReceipt("2 x Empanada\nJugo\n7.000\n3.000").items, [
+    {name:"Empanada", qty:2, price:7000}, {name:"Jugo", qty:1, price:3000},
+  ]);
+});
+
+test("discards a printed subtotal, suggested tip and grand total after separate columns", () => {
+  const parsed = parsePastedReceipt("Pizza\nBebida\nSubtotal\nPropina sugerida 10\nTotal\n10.000\n2.000\n12.000\n1.200\n13.200");
+  assert.equal(parsed.items.length, 2);
+  assert.equal(parsed.tip, 10);
+});
+
+test("does not guess at missing or inconsistent prices in separate columns", () => {
+  assert.deepEqual(parsePastedReceipt("Pizza\nBebida\nPostre\nTotal\n10.000\n2.000").items, []);
+  assert.deepEqual(parsePastedReceipt("Pizza\nBebida\nTotal\n10.000\n2.000\n99.999").items, []);
+});
